@@ -66,8 +66,8 @@ jobs:
         body: |
           ### Bản phát hành ${{ github.ref_name }}:
           - Ứng dụng xem truyền hình & thể thao trực tiếp cho Android TV: **TV Play.apk**
-          - Tích hợp chuẩn hóa nguồn logo CLB V-League và quốc tế siêu nét từ TheSports CDN và Football-Logos CDN.
-          - Loại bỏ hoàn toàn nguồn logo lỗi/cũ từ apiv3.apifootball.com.
+          - Chuẩn hóa kiểm tra độ mới dữ liệu `updated_at` cho các trận đang diễn ra, tự động loại bỏ trận `POSTPONED`/`CANCELED` và giới hạn thời lượng phát trực tiếp hợp lý.
+          - Bổ sung biểu tượng cho các môn thể thao mới (Bóng chuyền, Bóng ném, Bóng rổ, Hockey, Billiards, ...).
         files: |
           app/build/outputs/apk/debug/TV Play.apk
         prerelease: false

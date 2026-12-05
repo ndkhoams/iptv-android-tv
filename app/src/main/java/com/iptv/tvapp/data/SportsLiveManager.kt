@@ -227,20 +227,26 @@ class SportsLiveManager(private val context: Context) {
     fun isMatchGroupCompleted(mg: MatchGroup?): Boolean {
         if (mg == null) return false
         if (mg.isCompleted) return true
+        val now = System.currentTimeMillis()
+        val isJsonFresh = (jsonUpdatedAtMs > 0L) && (now - jsonUpdatedAtMs <= 45 * 60 * 1000L)
         val espnFix = findEspnFixture(mg.homeTeam, mg.awayTeam)
         if (espnFix != null) {
             val detail = espnFix.detail.uppercase()
-            if (espnFix.isCompleted || espnFix.state == "post" || detail.contains("FT") || detail.contains("FINAL") || detail.contains("AET") || detail.contains("AP")) {
+            if (espnFix.isCompleted || espnFix.state == "post" || detail.contains("FT") ||
+                detail.contains("FINAL") || detail.contains("AET") || detail.contains("AP") ||
+                detail.contains("POSTPONED") || detail.contains("CANCELED") || detail.contains("CANCELLED")) {
                 return true
             }
             if (espnFix.state == "in" || detail.contains("'") || detail.contains("HT")) {
+                val maxLiveDur = if (isJsonFresh) 165 * 60 * 1000L else 140 * 60 * 1000L
+                if (mg.timestamp > 0 && now - mg.timestamp > maxLiveDur) {
+                    return true
+                }
                 return false
             }
-        } else if (mg.timestamp > 0) {
-            val now = System.currentTimeMillis()
-            if (now - mg.timestamp > 140 * 60 * 1000L) {
-                return true
-            }
+        }
+        if (mg.timestamp > 0 && now - mg.timestamp > 140 * 60 * 1000L) {
+            return true
         }
         return false
     }
@@ -249,20 +255,19 @@ class SportsLiveManager(private val context: Context) {
         if (mg == null) return false
         if (isMatchGroupCompleted(mg)) return false
         val now = System.currentTimeMillis()
+        val isJsonFresh = (jsonUpdatedAtMs > 0L) && (now - jsonUpdatedAtMs <= 45 * 60 * 1000L)
         val espnFix = findEspnFixture(mg.homeTeam, mg.awayTeam)
-        if (espnFix != null) {
+        if (espnFix != null && isJsonFresh) {
             val detail = espnFix.detail.uppercase()
             if (espnFix.state == "in" || detail.contains("'") || detail.contains("HT")) {
-                return true
+                return mg.timestamp <= 0 || (now - mg.timestamp <= 165 * 60 * 1000L)
             }
-            if (espnFix.state == "pre") {
-                return mg.timestamp > 0 && (now >= mg.timestamp - 15 * 60 * 1000L)
-            }
+        }
+        if (mg.timestamp > 0) {
+            val maxDur = if (espnFix != null && isJsonFresh && espnFix.state == "in") 165 * 60 * 1000L else 140 * 60 * 1000L
+            return (now >= mg.timestamp - 15 * 60 * 1000L) && (now - mg.timestamp <= maxDur)
         }
         if (mg.time == "LIVE") return true
-        if (mg.timestamp > 0) {
-            return (now >= mg.timestamp - 15 * 60 * 1000L) && (now - mg.timestamp <= 140 * 60 * 1000L)
-        }
         return mg.isOngoing
     }
 
@@ -288,24 +293,25 @@ class SportsLiveManager(private val context: Context) {
         val matchCal = parseMatchDateTime(name)
         val matchTimestamp = matchCal?.timeInMillis ?: 0L
         val now = System.currentTimeMillis()
+        val isJsonFresh = (jsonUpdatedAtMs > 0L) && (now - jsonUpdatedAtMs <= 45 * 60 * 1000L)
 
         if (espnFix != null) {
             val detail = espnFix.detail.uppercase()
-            if (espnFix.isCompleted || espnFix.state == "post" || detail.contains("FT") || detail.contains("FINAL") || detail.contains("AET") || detail.contains("AP")) {
+            if (espnFix.isCompleted || espnFix.state == "post" || detail.contains("FT") ||
+                detail.contains("FINAL") || detail.contains("AET") || detail.contains("AP") ||
+                detail.contains("POSTPONED") || detail.contains("CANCELED")) {
                 return false
             }
-            if (espnFix.state == "in" || detail.contains("'") || detail.contains("HT")) {
-                return true
-            }
-            if (espnFix.state == "pre") {
-                return matchTimestamp > 0 && (now >= matchTimestamp - 15 * 60 * 1000L)
+            if (isJsonFresh && (espnFix.state == "in" || detail.contains("'") || detail.contains("HT"))) {
+                return matchTimestamp <= 0 || (now - matchTimestamp <= 165 * 60 * 1000L)
             }
         }
 
-        if (name.contains("LIVE", ignoreCase = true)) return true
         if (matchTimestamp > 0) {
-            return (now >= matchTimestamp - 15 * 60 * 1000L) && (now - matchTimestamp <= 140 * 60 * 1000L)
+            val maxDur = if (espnFix != null && isJsonFresh && espnFix.state == "in") 165 * 60 * 1000L else 140 * 60 * 1000L
+            return (now >= matchTimestamp - 15 * 60 * 1000L) && (now - matchTimestamp <= maxDur)
         }
+        if (name.contains("LIVE", ignoreCase = true)) return true
         return false
     }
 
@@ -426,6 +432,7 @@ class SportsLiveManager(private val context: Context) {
         private val teamsAndLeagueCache = ConcurrentHashMap<String, Triple<String, String, String>>()
         private val espnFixturesCache = ConcurrentHashMap<String, List<EspnFixture>>()
         @Volatile private var lastEspnFetchTimeMs: Long = 0L
+        @Volatile private var jsonUpdatedAtMs: Long = 0L
         private const val CACHE_TTL_MS = 30 * 60 * 1000L // Tự động cập nhật 30 phút 1 lần
         private const val ESPN_CACHE_TTL_MS = 60 * 60 * 1000L // Cache lịch thi đấu 1 tiếng
         const val DEFAULT_SPORTS_URL = "https://raw.githubusercontent.com/ndkhoams/iptv/main/thethao.m3u"
@@ -1022,6 +1029,16 @@ class SportsLiveManager(private val context: Context) {
 
     fun parseSportsDataJson(root: JSONObject) {
         try {
+            val updatedAtStr = root.optString("updated_at", "").trim()
+            if (updatedAtStr.isNotBlank()) {
+                try {
+                    val sdf = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                    sdf.timeZone = java.util.TimeZone.getTimeZone("GMT+07:00")
+                    jsonUpdatedAtMs = sdf.parse(updatedAtStr)?.time ?: 0L
+                } catch (_: Exception) {
+                    jsonUpdatedAtMs = 0L
+                }
+            }
             val fixturesArr = root.optJSONArray("fixtures")
             if (fixturesArr != null) {
                 val byLeague = mutableMapOf<String, MutableList<EspnFixture>>()
@@ -1172,21 +1189,35 @@ class SportsLiveManager(private val context: Context) {
                 // Xác định động trạng thái isCompleted và isOngoing theo API và thời gian thực
                 val espnFix = findEspnFixture(homeTeam, awayTeam)
                 val nowTimestamp = System.currentTimeMillis()
+                val isJsonFresh = (jsonUpdatedAtMs > 0L) && (nowTimestamp - jsonUpdatedAtMs <= 45 * 60 * 1000L)
                 var resolvedCompleted = isCompleted
                 var resolvedOngoing = isOngoing
 
                 if (espnFix != null) {
                     val detail = espnFix.detail.uppercase()
-                    val isEspnFt = espnFix.isCompleted || espnFix.state == "post" || detail.contains("FT") || detail.contains("FINAL") || detail.contains("AET") || detail.contains("AP")
+                    val isEspnFt = espnFix.isCompleted || espnFix.state == "post" || detail.contains("FT") ||
+                        detail.contains("FINAL") || detail.contains("AET") || detail.contains("AP") ||
+                        detail.contains("POSTPONED") || detail.contains("CANCELED") || detail.contains("CANCELLED")
                     if (isEspnFt) {
                         resolvedCompleted = true
                         resolvedOngoing = false
                     } else if (espnFix.state == "in" || detail.contains("'") || detail.contains("HT")) {
-                        resolvedCompleted = false
-                        resolvedOngoing = true
-                    } else if (espnFix.state == "pre") {
-                        resolvedCompleted = false
-                        resolvedOngoing = (timestamp > 0 && (nowTimestamp >= timestamp - 15 * 60 * 1000L))
+                        val maxLiveDur = if (isJsonFresh) 165 * 60 * 1000L else 140 * 60 * 1000L
+                        if (timestamp > 0 && nowTimestamp - timestamp > maxLiveDur) {
+                            resolvedCompleted = true
+                            resolvedOngoing = false
+                        } else {
+                            resolvedCompleted = false
+                            resolvedOngoing = isJsonFresh || (timestamp <= 0 || nowTimestamp >= timestamp - 15 * 60 * 1000L)
+                        }
+                    } else if (timestamp > 0) {
+                        if (nowTimestamp - timestamp > 140 * 60 * 1000L) {
+                            resolvedCompleted = true
+                            resolvedOngoing = false
+                        } else {
+                            resolvedCompleted = false
+                            resolvedOngoing = (nowTimestamp >= timestamp - 15 * 60 * 1000L)
+                        }
                     }
                 } else if (timestamp > 0) {
                     // Không có trên API tỉ số: Dùng mốc fallback 140 phút
@@ -1195,9 +1226,10 @@ class SportsLiveManager(private val context: Context) {
                         resolvedOngoing = false
                     } else if (nowTimestamp >= timestamp - 15 * 60 * 1000L) {
                         resolvedOngoing = true
+                    } else {
+                        resolvedOngoing = false
                     }
-                }
-                if (time == "LIVE" && !resolvedCompleted) {
+                } else if (time == "LIVE" && !resolvedCompleted) {
                     resolvedOngoing = true
                 }
 
@@ -1244,15 +1276,25 @@ class SportsLiveManager(private val context: Context) {
                         val initialIcon = when (league.uppercase()) {
                             "F1" -> "🏎️"
                             "TENNIS" -> "🎾"
-                            "NBA" -> "🏀"
+                            "NBA", "BASKETBALL" -> "🏀"
+                            "VOLLEYBALL" -> "🏐"
+                            "HANDBALL" -> "🤾"
+                            "HOCKEY" -> "🏒"
+                            "BILLIARDS" -> "🎱"
                             "RUGBY" -> "🏉"
                             "NFL", "NCAAF" -> "🏈"
                             "MMA" -> "🥊"
+                            "OTHER_SPORT" -> "🏆"
                             else -> if (resolvedOngoing) "🔴" else "⚽"
                         }
                         val sportIcon = if (initialIcon == "⚽" || initialIcon == "🔴") {
                             if (sourceChannels.any { it.name.contains("🏈") } || cleanLeagueName.contains("NCAA", ignoreCase = true) || cleanLeagueName.contains("Bầu dục", ignoreCase = true) || displayTitle.contains("🏈")) "🏈"
                             else if (sourceChannels.any { it.name.contains("🏉") } || cleanLeagueName.contains("Rugby", ignoreCase = true) || displayTitle.contains("🏉")) "🏉"
+                            else if (sourceChannels.any { it.name.contains("🏐") } || cleanLeagueName.contains("Bóng chuyền", ignoreCase = true) || displayTitle.contains("🏐")) "🏐"
+                            else if (sourceChannels.any { it.name.contains("🤾") } || cleanLeagueName.contains("Bóng ném", ignoreCase = true) || cleanLeagueName.contains("Handball", ignoreCase = true) || displayTitle.contains("🤾")) "🤾"
+                            else if (sourceChannels.any { it.name.contains("🏀") } || cleanLeagueName.contains("Bóng rổ", ignoreCase = true) || displayTitle.contains("🏀")) "🏀"
+                            else if (sourceChannels.any { it.name.contains("🏒") } || displayTitle.contains("🏒")) "🏒"
+                            else if (sourceChannels.any { it.name.contains("🎱") } || displayTitle.contains("🎱")) "🎱"
                             else initialIcon
                         } else initialIcon
                         val timePart = if (date.isNotBlank()) "[$time $date]" else "[$time]"
