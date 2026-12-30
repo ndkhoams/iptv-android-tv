@@ -113,6 +113,8 @@ class MainActivity : AppCompatActivity() {
 
     private var currentAppMode = AppMode.TV
     private var currentMatchFallbackCount = 0
+    private val recoveryHandler = Handler(Looper.getMainLooper())
+    private var resolveJob: Job? = null
     private var channelRetryCount = 0
     private var lastFailedChannelUrl: String? = null
     private val tvCategories = mutableListOf<Category>()
@@ -1079,7 +1081,7 @@ class MainActivity : AppCompatActivity() {
                             channelRetryCount++
                             binding.tvQuickBufferingText.text = "Đang thử kết nối lại lần $channelRetryCount..."
                             binding.layoutQuickBuffering.visibility = View.VISIBLE
-                            binding.root.postDelayed({
+                            recoveryHandler.postDelayed({
                                 if (currentPlayingChannel?.streamUrl == playing.streamUrl) {
                                     playChannel(playing, isFallback = true)
                                 }
@@ -1151,22 +1153,24 @@ class MainActivity : AppCompatActivity() {
                     } catch (e: Exception) {}
                 }
 
-                val playableChannels = allChannels.filter { it.id != SportsLiveManager.ACTION_REFRESH_SPORTS && !it.streamUrl.startsWith("action://") }
+                val playableChannels = allChannels.asSequence().filter { it.id != SportsLiveManager.ACTION_REFRESH_SPORTS && !it.streamUrl.startsWith("action://") }
                 val targetChannel = when (prefs.startupMode) {
                     PreferencesHelper.MODE_FIRST_CHANNEL -> {
                         playableChannels.firstOrNull()
                     }
                     PreferencesHelper.MODE_FIXED_CHANNEL -> {
-                        if (!prefs.defaultStartupChannelUrl.isNullOrBlank()) {
-                            playableChannels.firstOrNull { it.streamUrl == prefs.defaultStartupChannelUrl }
+                        val savedUrl = prefs.defaultStartupChannelUrl
+                        if (!savedUrl.isNullOrBlank()) {
+                            playableChannels.firstOrNull { it.streamUrl == savedUrl }
                                 ?: playableChannels.firstOrNull()
                         } else {
                             playableChannels.firstOrNull()
                         }
                     }
                     PreferencesHelper.MODE_LAST_WATCHED -> {
-                        if (!prefs.lastChannelUrl.isNullOrBlank()) {
-                            playableChannels.firstOrNull { it.streamUrl == prefs.lastChannelUrl }
+                        val savedUrl = prefs.lastChannelUrl
+                        if (!savedUrl.isNullOrBlank()) {
+                            playableChannels.firstOrNull { it.streamUrl == savedUrl }
                                 ?: playableChannels.firstOrNull()
                         } else {
                             playableChannels.firstOrNull()
@@ -1595,6 +1599,7 @@ class MainActivity : AppCompatActivity() {
         // Giao thức
         val udpxy = prefs.udpxyServer.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
         val protocol = when {
+            udpxy.isBlank() && (channel.streamUrl.contains("/udp/", true) || channel.streamUrl.contains("/rtp/", true)) -> "udpxy"
             channel.streamUrl.contains("/truc-tiep/") || channel.streamUrl.startsWith("streamfree://") -> "Web Live Stream (HLS)"
             channel.streamUrl.contains("/udp/", ignoreCase = true) || (udpxy.isNotBlank() && channel.streamUrl.startsWith("udp", ignoreCase = true)) -> "udpxy ($udpxy)"
             channel.streamUrl.contains("/rtp/", ignoreCase = true) || (udpxy.isNotBlank() && channel.streamUrl.startsWith("rtp", ignoreCase = true)) -> "udpxy ($udpxy)"
@@ -1647,7 +1652,7 @@ class MainActivity : AppCompatActivity() {
         currentMatchFallbackCount++
         showBottomNotification("⚠️ Luồng gặp sự cố. Tự chuyển (${nextIdx + 1}/${mg.sources.size}): ${nextSource.name}")
 
-        binding.root.postDelayed({
+        recoveryHandler.postDelayed({
             playChannel(nextSource, isFallback = true)
         }, 600)
         return true
@@ -1679,6 +1684,10 @@ class MainActivity : AppCompatActivity() {
             channel
         }
 
+        // A manual switch (even back to the same URL) supersedes pending recovery.
+        recoveryHandler.removeCallbacksAndMessages(null)
+        resolveJob?.cancel()
+        resolveJob = null
         currentPlayingChannel = targetChannel
         prefs.lastChannelUrl = targetChannel.streamUrl
         if (currentAppMode == AppMode.TV) {
@@ -1708,7 +1717,7 @@ class MainActivity : AppCompatActivity() {
         if (targetChannel.streamUrl.contains("/truc-tiep/") || targetChannel.streamUrl.startsWith("streamfree://")) {
             binding.tvQuickBufferingText.text = "Đang kết nối luồng trực tiếp..."
             binding.layoutQuickBuffering.visibility = View.VISIBLE
-            lifecycleScope.launch(Dispatchers.Main) {
+            resolveJob = lifecycleScope.launch(Dispatchers.Main) {
                 val resolved = withContext(Dispatchers.IO) {
                     playlistManager.sportsLiveManager.resolveLiveStreamUrl(targetChannel.streamUrl)
                 }
@@ -1745,16 +1754,16 @@ class MainActivity : AppCompatActivity() {
         val (cleanUrl, headers) = parseStreamUrlAndHeaders(rawUrl)
         val trimmed = cleanUrl.trim()
         val udpxy = prefs.udpxyServer.trim().removePrefix("http://").removePrefix("https://").trimEnd('/')
-        val effectiveUdpxy = if (udpxy.isNotBlank()) udpxy else PreferencesHelper.DEFAULT_UDPXY_SERVER
 
         // Nếu là luồng multicast (udp://, rtp://), tự động chuyển đổi sang HTTP proxy qua máy chủ udpxy
         val effectiveUrl = when {
-            trimmed.startsWith("udp://@", ignoreCase = true) -> "http://$effectiveUdpxy/udp/" + trimmed.substring(7)
-            trimmed.startsWith("udp://", ignoreCase = true) -> "http://$effectiveUdpxy/udp/" + trimmed.substring(6)
-            trimmed.startsWith("rtp://@", ignoreCase = true) -> "http://$effectiveUdpxy/rtp/" + trimmed.substring(7)
-            trimmed.startsWith("rtp://", ignoreCase = true) -> "http://$effectiveUdpxy/rtp/" + trimmed.substring(6)
+            udpxy.isBlank() -> trimmed
+            trimmed.startsWith("udp://@", ignoreCase = true) -> "http://$udpxy/udp/" + trimmed.substring(7)
+            trimmed.startsWith("udp://", ignoreCase = true) -> "http://$udpxy/udp/" + trimmed.substring(6)
+            trimmed.startsWith("rtp://@", ignoreCase = true) -> "http://$udpxy/rtp/" + trimmed.substring(7)
+            trimmed.startsWith("rtp://", ignoreCase = true) -> "http://$udpxy/rtp/" + trimmed.substring(6)
             trimmed.matches(Regex("(?i)^http://[^/]+/(udp|rtp)/.*")) -> {
-                trimmed.replaceFirst(Regex("(?i)^http://[^/]+/(udp|rtp)/"), "http://$effectiveUdpxy/$1/")
+                trimmed.replaceFirst(Regex("(?i)^http://[^/]+/(udp|rtp)/"), "http://$udpxy/$1/")
             }
             else -> trimmed
         }
@@ -2098,8 +2107,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val mediaItemBuilder = MediaItem.Builder().setUri(Uri.parse(cleanUrl))
-            if (cleanUrl.contains(".mpd") || cleanUrl.contains("DASH", ignoreCase = true) || !drmKid.isNullOrBlank()) {
+            val mediaUri = Uri.parse(cleanUrl)
+            val mediaItemBuilder = MediaItem.Builder().setUri(mediaUri)
+            if (mediaUri.path?.endsWith(".m3u8", ignoreCase = true) == true && drmKid.isNullOrBlank()) {
+                mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            } else if (cleanUrl.contains(".mpd", ignoreCase = true) || cleanUrl.contains("DASH", ignoreCase = true) || !drmKid.isNullOrBlank()) {
                 mediaItemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
             }
 
@@ -2362,20 +2374,22 @@ class MainActivity : AppCompatActivity() {
             allCategories.firstOrNull { cat ->
                 cat.name != "★ KÊNH YÊU THÍCH" && cat.channels.any { it.streamUrl == currentPlayingChannel?.streamUrl }
             }?.channels ?: (if (currentAppMode == AppMode.TV) allChannels else sportsCategoriesList.flatMap { it.channels })
-        }).filter { it.id != SportsLiveManager.ACTION_REFRESH_SPORTS && !it.streamUrl.startsWith("action://") }
-
+        })
         if (activeChannels.isEmpty()) return
 
-        val currentIndex = activeChannels.indexOfFirst { it.streamUrl == currentPlayingChannel?.streamUrl }
-        val newIndex = if (next) {
-            // Ch+ hoặc Dpad Down: Số thứ tự lớn hơn (kênh kế tiếp)
-            if (currentIndex == -1 || currentIndex >= activeChannels.size - 1) 0 else currentIndex + 1
-        } else {
-            // Ch- hoặc Dpad Up: Số thứ tự nhỏ hơn (kênh phía trước)
-            if (currentIndex <= 0) activeChannels.size - 1 else currentIndex - 1
+        fun Channel.playable() = id != SportsLiveManager.ACTION_REFRESH_SPORTS && !streamUrl.startsWith("action://")
+        var index = activeChannels.indexOfFirst { it.playable() && it.streamUrl == currentPlayingChannel?.streamUrl }
+        if (index < 0 && !next) index = 0
+        for (step in activeChannels.indices) {
+            index = if (next) {
+                if (index == activeChannels.lastIndex) 0 else index + 1
+            } else {
+                if (index == 0) activeChannels.lastIndex else index - 1
+            }
+            if (activeChannels[index].playable()) break
         }
-
-        val targetChannel = activeChannels[newIndex]
+        val targetChannel = activeChannels[index]
+        if (!targetChannel.playable()) return
         playChannel(targetChannel)
 
         // Nếu bảng danh sách kênh đang hiển thị, tự động cuộn và trỏ focus tới kênh mới
@@ -2384,7 +2398,10 @@ class MainActivity : AppCompatActivity() {
             if (idxInView != -1) {
                 binding.rvChannels.scrollToPosition(idxInView)
                 binding.rvChannels.post {
-                    binding.rvChannels.findViewHolderForAdapterPosition(idxInView)?.itemView?.requestFocus()
+                    if (currentPlayingChannel === targetChannel && binding.channelGuideOverlay.visibility == View.VISIBLE &&
+                        currentCategoryChannels.getOrNull(idxInView)?.streamUrl == targetChannel.streamUrl) {
+                        binding.rvChannels.findViewHolderForAdapterPosition(idxInView)?.itemView?.requestFocus()
+                    }
                 }
             }
         }
@@ -3404,6 +3421,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        recoveryHandler.removeCallbacksAndMessages(null)
+        resolveJob?.cancel()
         super.onDestroy()
         stopTelemetryUpdates()
         telemetryHandler.removeCallbacksAndMessages(null)

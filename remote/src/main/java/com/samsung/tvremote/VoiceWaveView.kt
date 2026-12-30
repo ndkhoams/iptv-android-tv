@@ -3,7 +3,7 @@ package com.samsung.tvremote
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
@@ -25,6 +25,9 @@ class VoiceWaveView @JvmOverloads constructor(
 
     private val barCount = 7
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val gradientMatrix = Matrix()
+    private val gradient = LinearGradient(0f, 0f, 0f, 1f,
+        0xFF00E5FF.toInt(), 0xFF007AFF.toInt(), Shader.TileMode.CLAMP)
     private val rect = RectF()
 
     private var targetRms: Float = 0f
@@ -101,13 +104,10 @@ class VoiceWaveView @JvmOverloads constructor(
             val right = cx + barWidth / 2f
 
             // Modern glowing gradient: Bright Cyan (#00E5FF) to Royal Blue (#007AFF)
-            val shader = LinearGradient(
-                cx, top, cx, bottom,
-                Color.parseColor("#00E5FF"),
-                Color.parseColor("#007AFF"),
-                Shader.TileMode.CLAMP
-            )
-            paint.shader = shader
+            gradientMatrix.setScale(1f, barHeight)
+            gradientMatrix.postTranslate(0f, top)
+            gradient.setLocalMatrix(gradientMatrix)
+            paint.shader = gradient
 
             rect.set(left, top, right, bottom)
             val cornerRadius = barWidth / 2f

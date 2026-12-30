@@ -232,7 +232,7 @@ class PreferencesHelper(context: Context) {
     var udpxyServer: String
         get() {
             val s = prefs.getString(KEY_UDPXY_SERVER, null)
-            return if (s.isNullOrBlank()) DEFAULT_UDPXY_SERVER else s.trim()
+            return s.orEmpty().trim()
         }
         set(value) = prefs.edit().putString(KEY_UDPXY_SERVER, value.trim()).apply()
 
@@ -519,6 +519,5 @@ class PreferencesHelper(context: Context) {
         const val BUILTIN_PLAYLIST_ID = "builtin_ktv"
         const val BUILTIN_PLAYLIST_NAME = "KTV Playlist"
         const val BUILTIN_PLAYLIST_URL = "https://raw.githubusercontent.com/ndkhoams/iptv/refs/heads/main/ktv.m3u"
-        const val DEFAULT_UDPXY_SERVER = "10.0.0.222:4022"
     }
 }
